@@ -423,27 +423,22 @@ impl Server {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
 
-        // 分享直链优先于登录状态：只读取分享者目录里的这一个文件
+        // 直链 /@用户名/路径：只有所有者开启过分享的文件才无需登录
         if method == Method::GET || method == Method::HEAD {
-            if let Some(token) = query_params.get("token") {
-                let server = self
-                    .share_owner(token, &relative_path)
-                    .await
-                    .and_then(|owner| self.scopes.get(&owner).cloned());
-                match server {
-                    Some(server) => {
+            let link = relative_path
+                .strip_prefix('@')
+                .and_then(|v| v.split_once('/'));
+            if let Some((owner, path)) = link {
+                if let Some(server) = self.scopes.get(owner) {
+                    if self.is_shared(owner, path).await {
                         server
-                            .send_shared_file(
-                                &relative_path,
-                                headers,
-                                method == Method::HEAD,
-                                &mut res,
-                            )
-                            .await?
+                            .send_shared_file(path, headers, method == Method::HEAD, &mut res)
+                            .await?;
+                    } else {
+                        status_not_found(&mut res);
                     }
-                    None => status_not_found(&mut res),
+                    return Ok(res);
                 }
-                return Ok(res);
             }
         }
 
@@ -915,17 +910,16 @@ impl Server {
             .is_some_and(|v| v.admin)
     }
 
-    /// The account whose live direct link `id` points at `path`.
-    async fn share_owner(&self, id: &str, path: &str) -> Option<String> {
+    /// Whether `user` currently shares the file at `path`.
+    async fn is_shared(&self, user: &str, path: &str) -> bool {
         let now = Utc::now().timestamp_millis() as u64;
         let accounts = self.state.accounts.lock().await;
-        let owner = accounts.users.iter().find(|(_, account)| {
+        accounts.users.get(user).is_some_and(|account| {
             account
                 .shares
-                .get(id)
-                .is_some_and(|v| v.path == path && (v.expires == 0 || now < v.expires))
-        });
-        owner.map(|(name, _)| name.clone())
+                .values()
+                .any(|v| v.path == path && (v.expires == 0 || now < v.expires))
+        })
     }
 
     /// List (GET) or switch (POST) the direct links of the logged in user.
@@ -959,7 +953,10 @@ impl Server {
                 return Ok(());
             }
         };
+        let first = payload.path.split('/').next().unwrap_or_default();
+        let first = first.to_lowercase();
         let valid = !payload.path.is_empty()
+            && !RESERVED_PREFIXES.iter().any(|v| first.starts_with(v))
             && Path::new(&payload.path)
                 .components()
                 .all(|v| matches!(v, Component::Normal(_)));

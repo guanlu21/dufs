@@ -1623,3 +1623,13 @@ body[data-kind="view"] .toolbox-right {
     padding: 18px 16px;
   }
 }
+
+.share-state {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+button.public-tag {
+  cursor: pointer;
+}

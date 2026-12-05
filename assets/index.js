@@ -1958,29 +1958,76 @@ async function loadShares() {
     showToast("error", "读取直链状态失败", err.message);
     return;
   }
-  (DATA.paths || []).forEach((file, index) => markShared(index,
-    shares.some(v => v.path === sharePath(file) && (v.expires === 0 || v.expires > Date.now()))));
+  (DATA.paths || []).forEach((file, index) => {
+    const share = shares.find(v => v.path === sharePath(file) && (v.expires === 0 || v.expires > Date.now()));
+    if (share) markShared(index, share.expires);
+  });
 }
 
-function markShared(index, shared) {
+/** 直链地址：/@用户名/路径，不带任何参数 */
+function directLink(file) {
+  const prefix = (DATA.uri_prefix || "/").replace(/\/?$/, "/");
+  const path = sharePath(file).split("/").map(encodeURIComponent).join("/");
+  return `${location.origin}${prefix}@${encodeURIComponent(DATA.user)}/${path}`;
+}
+
+async function copyDirectLink(url) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url);
+    } else {
+      const input = document.createElement("input");
+      input.value = url;
+      input.style.position = "fixed";
+      input.style.left = "-9999px";
+      document.body.appendChild(input);
+      input.select();
+      const ok = document.execCommand("copy");
+      input.remove();
+      if (!ok) throw new Error(url);
+    }
+    showToast("success", t("copied"), url);
+  } catch (err) {
+    showToast("error", t("copyFailed"), url);
+  }
+}
+
+/** 在文件名旁显示分享状态；expires 为 null 表示未分享 */
+function markShared(index, expires) {
   const row = document.getElementById(`addPath${index}`);
   if (!row) return;
   row.querySelectorAll(".share-state").forEach(el => el.remove());
-  if (!shared) return;
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "share-state public-tag";
-  button.textContent = "直链已开启 · 点此关闭";
-  button.addEventListener("click", async () => {
-    try {
-      await setShare(sharePath(DATA.paths[index]), null);
-      markShared(index, false);
-      showToast("success", "直链已关闭");
-    } catch (err) {
-      showToast("error", "关闭失败", err.message);
-    }
-  });
-  row.querySelector(".name-line").appendChild(button);
+  if (expires === null) return;
+  const file = DATA.paths[index];
+  const box = document.createElement("span");
+  box.className = "share-state";
+  const tag = document.createElement("span");
+  tag.className = "public-tag";
+  tag.textContent = expires === 0
+    ? "已分享 · 永久"
+    : `已分享 · ${new Date(expires).toLocaleString()} 到期`;
+  const button = (text, onClick) => {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "public-tag";
+    el.textContent = text;
+    el.addEventListener("click", onClick);
+    return el;
+  };
+  box.append(
+    tag,
+    button("复制链接", () => copyDirectLink(directLink(file))),
+    button("关闭分享", async () => {
+      try {
+        await setShare(sharePath(file), null);
+        markShared(index, null);
+        showToast("success", "分享已关闭");
+      } catch (err) {
+        showToast("error", "关闭失败", err.message);
+      }
+    }),
+  );
+  row.querySelector(".name-line").appendChild(box);
 }
 
 /** 开启直链并复制（仅文件）；重新生成后旧链接失效 */
@@ -1988,11 +2035,11 @@ async function copyPathLink(index) {
   const file = DATA.paths[index];
   if (!file || file.path_type.endsWith("Dir")) return;
   const input = await openInputDialog({
-    title: "开启直链",
-    desc: "拿到链接的人无需登录即可访问此文件；之前的链接会失效",
+    title: "分享直链",
+    desc: "开启后任何人无需登录即可通过直链访问此文件，可随时关闭",
     label: "有效天数（0 表示永久）",
-    value: "3",
-    confirmText: "开启并复制",
+    value: "0",
+    confirmText: "分享并复制",
   });
   if (input === null) return;
   const days = Number(input);
@@ -2000,32 +2047,14 @@ async function copyPathLink(index) {
     showToast("error", t("copyFailed"), "请输入 0 到 36500 之间的整数");
     return;
   }
-  const link = new URL(newUrl(file.name), location.href);
   try {
-    link.searchParams.set("token", await setShare(sharePath(file), days));
-    markShared(index, true);
+    await setShare(sharePath(file), days);
   } catch (err) {
     showToast("error", t("copyFailed"), err.message);
     return;
   }
-  const absoluteUrl = link.toString();
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(absoluteUrl);
-    } else {
-      const input = document.createElement("input");
-      input.value = absoluteUrl;
-      input.style.position = "fixed";
-      input.style.left = "-9999px";
-      document.body.appendChild(input);
-      input.select();
-      document.execCommand("copy");
-      input.remove();
-    }
-    showToast("success", t("copied"), absoluteUrl);
-  } catch (err) {
-    showToast("error", t("copyFailed"), err.message);
-  }
+  markShared(index, days === 0 ? 0 : Date.now() + days * 86400000);
+  await copyDirectLink(directLink(file));
 }
 
 async function doMovePath(fileUrl) {
