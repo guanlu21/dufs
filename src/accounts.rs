@@ -12,6 +12,15 @@ use uuid::Uuid;
 
 const MIN_PASSWORD_LEN: usize = 6;
 
+/// A direct link to one file, switched on by its owner.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Share {
+    /// Relative to the owner's root.
+    pub path: String,
+    /// Unix time in milliseconds, 0 means never.
+    pub expires: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
     /// SHA-512 crypt hash (`$6$...`).
@@ -25,6 +34,9 @@ pub struct Account {
     /// Signs this account's share links; replacing it revokes all of them.
     #[serde(default = "new_share_key")]
     pub share_key: String,
+    /// Direct links by their id.
+    #[serde(default)]
+    pub shares: BTreeMap<String, Share>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -160,6 +172,7 @@ impl Accounts {
                     readonly: readonly && !admin,
                     quota,
                     share_key: new_share_key(),
+                    shares: BTreeMap::new(),
                 };
                 self.users.insert(name, account);
             }
@@ -180,6 +193,10 @@ impl Accounts {
                     account.share_key = new_share_key();
                 }
                 if let Some(admin) = admin {
+                    // The root of the account changes, so would the links.
+                    if account.admin != admin {
+                        account.shares.clear();
+                    }
                     account.admin = admin;
                 }
                 if let Some(readonly) = readonly {
@@ -201,7 +218,7 @@ impl Accounts {
                     .ok_or_else(|| anyhow!("Unknown user `{name}`"))?;
             }
             Change::Revoke { name } => {
-                self.get_mut(&name)?.share_key = new_share_key();
+                self.get_mut(&name)?.shares.clear();
             }
         }
         self.validate()
@@ -228,6 +245,7 @@ mod tests {
                 readonly: false,
                 quota: DEFAULT_QUOTA,
                 share_key: new_share_key(),
+                shares: BTreeMap::new(),
             },
         );
         accounts
@@ -250,7 +268,7 @@ mod tests {
         assert_eq!(a.users["bob"].share_key, key);
         let revoke = r#"{"action":"revoke","name":"bob"}"#;
         a.apply(change(revoke), "admin", 100).unwrap();
-        assert_ne!(a.users["bob"].share_key, key);
+        assert!(a.users["bob"].shares.is_empty());
         let delete = r#"{"action":"delete","name":"bob"}"#;
         a.apply(change(delete), "admin", 100).unwrap();
         assert!(!a.users.contains_key("bob"));

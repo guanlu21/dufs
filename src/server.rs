@@ -1,6 +1,6 @@
 #![allow(clippy::too_many_arguments)]
 
-use crate::accounts::{new_share_key, Account, Accounts, Change};
+use crate::accounts::{new_share_key, Account, Accounts, Change, Share};
 use crate::auth::{www_authenticate, AccessControl, AccessPaths, AccessPerm};
 use crate::http_utils::{body_full, IncomingStream, LengthLimitedStream};
 use crate::noscript::{detect_noscript, generate_noscript_html};
@@ -73,6 +73,7 @@ const ADMIN_PATH: &str = "__dufs__/admin";
 const ADMIN_USERS_PATH: &str = "__dufs__/admin/users";
 const ADMIN_BODY_LIMIT: usize = 65536;
 pub const MAX_SUBPATHS_COUNT: u64 = 1000;
+const SHARE_PATH: &str = "__dufs__/share";
 const SESSION_COOKIE_NAME: &str = "dufs_session";
 /// 账号库（保存在数据目录根，任何请求都访问不到）
 const USERS_FILE: &str = ".dufs-users.json";
@@ -84,6 +85,13 @@ const RESERVED_PREFIXES: [&str; 3] = [".dufs-users.", ".dufs-admin.", ".deleted-
 struct LegacyAdmin {
     user: String,
     password: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SharePayload {
+    path: String,
+    /// Absent switches the link off, 0 never expires.
+    days: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +209,7 @@ impl Server {
                 readonly: false,
                 quota: DEFAULT_QUOTA,
                 share_key: new_share_key(),
+                shares: Default::default(),
             },
         );
         accounts.validate()?;
@@ -229,11 +238,11 @@ impl Server {
         let mut scopes = HashMap::new();
         for (user, account) in &accounts.users {
             let mut args = base.clone();
+            args.allow_upload = true;
+            args.allow_delete = true;
+            args.allow_search = true;
+            args.allow_archive = true;
             let scope = if account.admin {
-                args.allow_upload = true;
-                args.allow_delete = true;
-                args.allow_search = true;
-                args.allow_archive = true;
                 args.allow_hash = true;
                 None
             } else {
@@ -361,6 +370,14 @@ impl Server {
             return Ok(res);
         }
 
+        if method.as_str() == "LOGOUT" {
+            let cookie =
+                format!("{SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax");
+            res.headers_mut()
+                .append(hyper::header::SET_COOKIE, HeaderValue::from_str(&cookie)?);
+            return Ok(res);
+        }
+
         // 还没有管理员：只提供初始化页面
         if !self.args.auth.has_users() {
             if method == Method::PUT && relative_path == ADMIN_PATH {
@@ -387,7 +404,19 @@ impl Server {
                 .insert(CONNECTION, HeaderValue::from_static("close"));
         }
 
-        let authorization = headers.get(AUTHORIZATION);
+        // 浏览器打开页面（HTTP 下没有 Sec-Fetch-* 头，按 Accept 判断）
+        let is_page = method == Method::GET
+            && user_agent.contains("mozilla")
+            && headers
+                .get("accept")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.contains("text/html"));
+        // 打开页面时只认登录 Cookie，忽略浏览器记住的账号密码
+        let authorization = if is_page {
+            None
+        } else {
+            headers.get(AUTHORIZATION)
+        };
 
         let query = req.uri().query().unwrap_or_default();
         let query_params: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
@@ -398,9 +427,8 @@ impl Server {
         if method == Method::GET || method == Method::HEAD {
             if let Some(token) = query_params.get("token") {
                 let server = self
-                    .args
-                    .auth
                     .share_owner(token, &relative_path)
+                    .await
                     .and_then(|owner| self.scopes.get(&owner).cloned());
                 match server {
                     Some(server) => {
@@ -455,11 +483,8 @@ impl Server {
                 return Ok(res);
             }
             (None, _) => {
-                let is_page = headers
-                    .get("sec-fetch-dest")
-                    .is_some_and(|v| v.as_bytes() == b"document");
                 self.auth_reject(&mut res)?;
-                if is_page && method == Method::GET {
+                if is_page {
                     self.send_login_page("登录", "login", &mut res);
                     *res.status_mut() = StatusCode::UNAUTHORIZED;
                 }
@@ -481,7 +506,13 @@ impl Server {
             self.auth_reject(&mut res)?;
             return Ok(res);
         };
-        server
+        if relative_path == SHARE_PATH {
+            self.handle_share(req, &server, &user, &mut res).await?;
+            return Ok(res);
+        }
+        let removed = matches!(method.as_str(), "DELETE" | "MOVE")
+            .then(|| server.args.serve_path.join(&relative_path));
+        let res = server
             .dispatch(
                 req,
                 res,
@@ -490,7 +521,14 @@ impl Server {
                 Some(user),
                 access_paths,
             )
-            .await
+            .await?;
+        // 删除或移走的文件，直链随之关闭
+        if let Some(path) = removed {
+            if res.status().is_success() {
+                self.forget_shares(&path).await?;
+            }
+        }
+        Ok(res)
     }
 
     async fn dispatch(
@@ -574,21 +612,6 @@ impl Server {
             // 退出登录是正常操作：清除会话 Cookie 后返回 200。
             // 若返回 401 + 认证挑战，浏览器会立刻弹出原生登录框。
             *res.status_mut() = StatusCode::OK;
-            return Ok(res);
-        }
-
-        if has_query_flag(&query_params, "tokengen") {
-            // `expire` is in seconds, 0 means never.
-            let ttl = match query_params.get("expire").map(|v| v.parse::<u64>()) {
-                None => None,
-                Some(Ok(v)) => Some(v),
-                Some(Err(_)) => {
-                    status_bad_request(&mut res, "Invalid expire");
-                    return Ok(res);
-                }
-            };
-            self.handle_tokengen(&relative_path, user, ttl, &mut res)
-                .await?;
             return Ok(res);
         }
 
@@ -890,6 +913,121 @@ impl Server {
             .users
             .get(user)
             .is_some_and(|v| v.admin)
+    }
+
+    /// The account whose live direct link `id` points at `path`.
+    async fn share_owner(&self, id: &str, path: &str) -> Option<String> {
+        let now = Utc::now().timestamp_millis() as u64;
+        let accounts = self.state.accounts.lock().await;
+        let owner = accounts.users.iter().find(|(_, account)| {
+            account
+                .shares
+                .get(id)
+                .is_some_and(|v| v.path == path && (v.expires == 0 || now < v.expires))
+        });
+        owner.map(|(name, _)| name.clone())
+    }
+
+    /// List (GET) or switch (POST) the direct links of the logged in user.
+    async fn handle_share(
+        &self,
+        req: Request,
+        server: &Server,
+        user: &str,
+        res: &mut Response,
+    ) -> Result<()> {
+        res.headers_mut()
+            .typed_insert(CacheControl::new().with_no_cache());
+        res.headers_mut()
+            .typed_insert(ContentType::from(mime_guess::mime::APPLICATION_JSON));
+        if req.method() == Method::GET {
+            let accounts = self.state.accounts.lock().await;
+            if let Some(account) = accounts.users.get(user) {
+                *res.body_mut() = body_full(serde_json::to_string(&account.shares)?);
+            }
+            return Ok(());
+        }
+        // 自定义请求头使跨站请求必须先通过预检
+        if req.method() != Method::POST || !req.headers().contains_key("x-dufs-share") {
+            status_forbid(res);
+            return Ok(());
+        }
+        let payload: SharePayload = match Self::read_json_body(req).await {
+            Ok(v) => v,
+            Err(_) => {
+                status_bad_request(res, "invalid payload");
+                return Ok(());
+            }
+        };
+        let valid = !payload.path.is_empty()
+            && Path::new(&payload.path)
+                .components()
+                .all(|v| matches!(v, Component::Normal(_)));
+        if !valid {
+            status_bad_request(res, "invalid path");
+            return Ok(());
+        }
+        if payload.days.is_some() {
+            let Some(path) = server.join_path(&payload.path) else {
+                status_not_found(res);
+                return Ok(());
+            };
+            let is_file = fs::metadata(&path)
+                .await
+                .map(|v| v.is_file())
+                .unwrap_or_default();
+            if !is_file || server.guard_root_contained(&path).await {
+                status_not_found(res);
+                return Ok(());
+            }
+        }
+        let mut accounts = self.state.accounts.lock().await;
+        let mut next = accounts.clone();
+        let Some(account) = next.users.get_mut(user) else {
+            status_forbid(res);
+            return Ok(());
+        };
+        account.shares.retain(|_, v| v.path != payload.path);
+        let id = payload.days.map(|days| {
+            let expires = match days {
+                0 => 0,
+                days => (Utc::now().timestamp_millis() as u64)
+                    .saturating_add(days.saturating_mul(86_400_000)),
+            };
+            let id = Uuid::new_v4().simple().to_string();
+            let share = Share {
+                path: payload.path.clone(),
+                expires,
+            };
+            account.shares.insert(id.clone(), share);
+            id
+        });
+        next.save(&self.state.args.serve_path.join(USERS_FILE))?;
+        *accounts = next;
+        *res.body_mut() = body_full(serde_json::json!({ "id": id }).to_string());
+        Ok(())
+    }
+
+    /// Switch off the links to `removed` and everything below it.
+    async fn forget_shares(&self, removed: &Path) -> Result<()> {
+        let root = &self.state.args.serve_path;
+        let mut accounts = self.state.accounts.lock().await;
+        let mut next = accounts.clone();
+        for (name, account) in next.users.iter_mut() {
+            let base = if account.admin {
+                root.clone()
+            } else {
+                root.join(name)
+            };
+            account
+                .shares
+                .retain(|_, v| !base.join(&v.path).starts_with(removed));
+        }
+        if next != *accounts {
+            next.save(&root.join(USERS_FILE))?;
+            *accounts = next;
+        }
+        Ok(())
     }
 
     fn send_login_page(&self, title: &str, mode: &str, res: &mut Response) {
@@ -1749,31 +1887,6 @@ impl Server {
         Ok(())
     }
 
-    async fn handle_tokengen(
-        &self,
-        relative_path: &str,
-        user: Option<String>,
-        expire: Option<u64>,
-        res: &mut Response,
-    ) -> Result<()> {
-        let user = user.unwrap_or_default();
-        let output = match expire {
-            None => self.args.auth.generate_token(relative_path, &user)?,
-            Some(secs) => {
-                let ttl = (secs != 0).then(|| secs.saturating_mul(1000));
-                self.args
-                    .auth
-                    .generate_token_with_ttl(relative_path, &user, ttl)?
-            }
-        };
-        res.headers_mut()
-            .typed_insert(ContentType::from(mime_guess::mime::TEXT_PLAIN_UTF_8));
-        res.headers_mut()
-            .typed_insert(ContentLength(output.len() as u64));
-        *res.body_mut() = body_full(output);
-        Ok(())
-    }
-
     async fn handle_propfind_dir(
         &self,
         path: &Path,
@@ -2532,7 +2645,12 @@ fn extract_cache_headers(meta: &Metadata) -> Option<(ETag, LastModified)> {
 ///
 /// WebDAV 客户端、curl、rclone 等不会带这些头，据此区分可保证原生认证不受影响。
 fn is_browser_request(headers: &hyper::HeaderMap) -> bool {
-    headers.contains_key("sec-fetch-mode") || headers.contains_key("sec-fetch-dest")
+    headers.contains_key("sec-fetch-mode")
+        || headers.contains_key("sec-fetch-dest")
+        || headers
+            .get("user-agent")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("Mozilla/"))
 }
 
 /// 判断是否为浏览器发起的页面导航或子资源加载请求。

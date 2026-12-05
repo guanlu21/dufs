@@ -16,13 +16,12 @@
 </head>
 <body>
 <h2>账号管理</h2>
-<p><a id="home">返回文件列表</a></p>
+<p><a id="home">返回文件列表</a> · <a href="#" id="logout">退出登录</a></p>
 <form id="create">
   <input name="name" placeholder="用户名" required>
   <input name="password" type="password" placeholder="密码（至少 6 位）" required autocomplete="new-password">
   <input name="quota" class="quota" placeholder="配额 10m">
   <label><input name="admin" type="checkbox">管理员</label>
-  <label><input name="readonly" type="checkbox">只读</label>
   <button>新建</button>
 </form>
 <div class="wrap">
@@ -75,7 +74,7 @@ async function load() {
     const row = body.insertRow();
     row.insertCell().textContent = name;
     row.insertCell().textContent = user.admin ? "不限" : `${toMB(user.used)} / ${toMB(user.quota)}`;
-    row.insertCell().textContent = user.admin ? "管理员" : user.readonly ? "只读用户" : "用户";
+    row.insertCell().textContent = user.admin ? "管理员" : "用户";
     const actions = row.insertCell();
     if (!user.admin) {
       actions.append(
@@ -85,17 +84,15 @@ async function load() {
           if (!/^\d+\s*[kmg]?b?$/i.test(quota)) return alert("请输入整数加单位，如 20m");
           send({ action: "update", name, quota });
         }),
-        button(user.readonly ? "允许写入" : "设为只读",
-          () => send({ action: "update", name, readonly: !user.readonly })),
       );
     }
     actions.append(
       button("改密码", () => {
-        const password = prompt(`${name} 的新密码（至少 6 位，已有直链会失效）`);
+        const password = prompt(`${name} 的新密码（至少 6 位）`);
         if (password) send({ action: "update", name, password });
       }),
       button(user.admin ? "取消管理员" : "设为管理员",
-        () => confirm(`确认修改 ${name} 的角色？`) && send({ action: "update", name, admin: !user.admin })),
+        () => confirm(`确认修改 ${name} 的角色？该账号的直链会关闭。`) && send({ action: "update", name, admin: !user.admin })),
       button("撤销直链",
         () => confirm(`撤销 ${name} 的全部直链？`) && send({ action: "revoke", name })),
       button("删除",
@@ -113,9 +110,17 @@ document.getElementById("create").addEventListener("submit", async event => {
     password: form.elements.password.value,
     quota: form.elements.quota.value.trim() || null,
     admin: form.elements.admin.checked,
-    readonly: form.elements.readonly.checked,
   });
   if (ok) form.reset();
+});
+
+document.getElementById("logout").addEventListener("click", async event => {
+  event.preventDefault();
+  const home = document.getElementById("home").href;
+  await fetch(home, { method: "LOGOUT" });
+  localStorage.removeItem("dufs_auth_header");
+  localStorage.removeItem("dufs_auth_user");
+  location.href = home;
 });
 
 load().catch(err => alert(err.message));

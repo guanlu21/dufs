@@ -911,7 +911,7 @@ async function setupIndexPage() {
   showQuota();
 
   if (DATA.user) {
-    setupDownloadWithToken();
+    await loadShares();
   }
 }
 
@@ -1738,33 +1738,6 @@ async function setupAuth() {
   }
 }
 
-function setupDownloadWithToken() {
-  document.querySelectorAll("a.dlwt").forEach(link => {
-    link.addEventListener("click", async e => {
-      e.preventDefault();
-      try {
-        const link = e.currentTarget || e.target;
-        const originalHref = link.getAttribute("href");
-        const tokengenUrl = new URL(originalHref, location.href);
-        tokengenUrl.searchParams.set("tokengen", "");
-        const res = await authFetch(tokengenUrl);
-        if (!res.ok) throw new Error(t("downloadFailed"));
-        const token = await res.text();
-        const downloadUrl = new URL(originalHref, location.href);
-        downloadUrl.searchParams.set("token", token);
-        const tempA = document.createElement("a");
-        tempA.href = downloadUrl.toString();
-        tempA.download = "";
-        document.body.appendChild(tempA);
-        tempA.click();
-        document.body.removeChild(tempA);
-      } catch (err) {
-        showToast("error", t("downloadFailed"), err.message);
-      }
-    });
-  });
-}
-
 function setupSearch() {
   const $searchbar = document.querySelector(".searchbar");
   $searchbar.classList.remove("hidden");
@@ -1959,17 +1932,67 @@ function showQuota() {
   $subtitle.textContent = `已用 ${toMB(DATA.quota_used)} / ${toMB(DATA.quota_limit)}，支持 txt、json、sua`;
 }
 
-/** 生成分享直链（仅文件） */
+/** 相对于自己根目录的路径 */
+function sharePath(file) {
+  return [DATA.href.replace(/^\/+|\/+$/g, ""), file.name].filter(Boolean).join("/");
+}
+
+async function setShare(path, days) {
+  const res = await authFetch(dufsEndpoint("__dufs__/share"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Dufs-Share": "1" },
+    body: JSON.stringify({ path, days }),
+  });
+  await assertResOK(res);
+  return (await res.json()).id;
+}
+
+/** 给已开启直链的文件加上标记和“取消直链”按钮 */
+async function loadShares() {
+  let shares;
+  try {
+    const res = await authFetch(dufsEndpoint("__dufs__/share"));
+    await assertResOK(res);
+    shares = Object.values(await res.json());
+  } catch (err) {
+    showToast("error", "读取直链状态失败", err.message);
+    return;
+  }
+  (DATA.paths || []).forEach((file, index) => markShared(index,
+    shares.some(v => v.path === sharePath(file) && (v.expires === 0 || v.expires > Date.now()))));
+}
+
+function markShared(index, shared) {
+  const row = document.getElementById(`addPath${index}`);
+  if (!row) return;
+  row.querySelectorAll(".share-state").forEach(el => el.remove());
+  if (!shared) return;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "share-state public-tag";
+  button.textContent = "直链已开启 · 点此关闭";
+  button.addEventListener("click", async () => {
+    try {
+      await setShare(sharePath(DATA.paths[index]), null);
+      markShared(index, false);
+      showToast("success", "直链已关闭");
+    } catch (err) {
+      showToast("error", "关闭失败", err.message);
+    }
+  });
+  row.querySelector(".name-line").appendChild(button);
+}
+
+/** 开启直链并复制（仅文件）；重新生成后旧链接失效 */
 async function copyPathLink(index) {
   const file = DATA.paths[index];
   if (!file || file.path_type.endsWith("Dir")) return;
-  const url = newUrl(file.name);
   const input = await openInputDialog({
-    title: "分享直链",
-    desc: "拿到链接的人无需登录即可访问此文件",
+    title: "开启直链",
+    desc: "拿到链接的人无需登录即可访问此文件；之前的链接会失效",
     label: "有效天数（0 表示永久）",
     value: "3",
-    confirmText: "生成并复制",
+    confirmText: "开启并复制",
   });
   if (input === null) return;
   const days = Number(input);
@@ -1977,15 +2000,10 @@ async function copyPathLink(index) {
     showToast("error", t("copyFailed"), "请输入 0 到 36500 之间的整数");
     return;
   }
-  const link = new URL(url, location.href);
+  const link = new URL(newUrl(file.name), location.href);
   try {
-    link.searchParams.set("tokengen", "");
-    link.searchParams.set("expire", String(days * 86400));
-    const res = await authFetch(link);
-    await assertResOK(res);
-    link.searchParams.delete("tokengen");
-    link.searchParams.delete("expire");
-    link.searchParams.set("token", await res.text());
+    link.searchParams.set("token", await setShare(sharePath(file), days));
+    markShared(index, true);
   } catch (err) {
     showToast("error", t("copyFailed"), err.message);
     return;
@@ -2108,7 +2126,7 @@ async function logout() {
   }
   clearStoredAuth();
   showToast("success", t("signedOut"));
-  location.href = baseUrl();
+  location.href = DATA.uri_prefix || "/";
 }
 
 /**

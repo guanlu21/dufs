@@ -122,14 +122,12 @@ impl AccessControl {
         let mut users = IndexMap::new();
         let mut share_keys = HashMap::new();
         for (name, account) in &accounts.users {
-            let perm = if account.readonly {
-                AccessPerm::ReadOnly
-            } else {
-                AccessPerm::ReadWrite
-            };
             users.insert(
                 name.clone(),
-                (account.password.clone(), AccessPaths::new(perm)),
+                (
+                    account.password.clone(),
+                    AccessPaths::new(AccessPerm::ReadWrite),
+                ),
             );
             share_keys.insert(name.clone(), account.share_key.clone());
         }
@@ -147,11 +145,6 @@ impl AccessControl {
             Some(key) => derive_secret_key(user, &format!("{pass}:{key}")),
             None => derive_secret_key(user, pass),
         }
-    }
-
-    /// The owner of a share token which is valid for `path`.
-    pub fn share_owner(&self, token: &str, path: &str) -> Option<String> {
-        self.verify_token(token, path).ok().map(|(user, _)| user)
     }
 
     pub fn has_users(&self) -> bool {
