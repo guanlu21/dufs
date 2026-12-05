@@ -38,6 +38,7 @@ document.getElementById("home").href = base.replace(/__dufs__\/admin$/, "");
 const toMB = v => (v / 1048576).toFixed(2) + "m";
 
 async function check(res) {
+  if (res.status === 401) location.reload();
   if (!res.ok) throw new Error(await res.text() || res.status);
   return res;
 }

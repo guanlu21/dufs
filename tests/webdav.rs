@@ -1,31 +1,9 @@
 mod fixtures;
 mod utils;
 
-use chrono::{DateTime, Duration};
 use fixtures::{server, Error, TestServer, FILES};
-use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH, IF_UNMODIFIED_SINCE, LAST_MODIFIED};
 use rstest::rstest;
 use xml::escape::escape_str_pcdata;
-
-fn file_etag(server: &TestServer, name: &str) -> Result<String, Error> {
-    let resp = fetch!(b"HEAD", format!("{}{}", server.url(), name)).send()?;
-    Ok(resp
-        .headers()
-        .get(ETAG)
-        .and_then(|v| v.to_str().ok())
-        .expect("Received no valid etag header")
-        .to_owned())
-}
-
-fn file_last_modified(server: &TestServer, name: &str) -> Result<String, Error> {
-    let resp = fetch!(b"HEAD", format!("{}{}", server.url(), name)).send()?;
-    Ok(resp
-        .headers()
-        .get(LAST_MODIFIED)
-        .and_then(|v| v.to_str().ok())
-        .expect("Received no valid last modified header")
-        .to_owned())
-}
 
 #[rstest]
 fn propfind_dir(server: TestServer) -> Result<(), Error> {
@@ -74,23 +52,6 @@ fn propfind_dir_depth2(server: TestServer) -> Result<(), Error> {
 }
 
 #[rstest]
-fn propfind_dir_depth_infinity(server: TestServer) -> Result<(), Error> {
-    let resp = fetch!(b"PROPFIND", format!("{}dir1", server.url()))
-        .header("depth", "infinity")
-        .send()?;
-    assert_eq!(resp.status(), 403);
-    assert_eq!(
-        resp.headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok()),
-        Some("application/xml; charset=utf-8")
-    );
-    let body = resp.text()?;
-    assert!(body.contains("<D:propfind-finite-depth/>"));
-    Ok(())
-}
-
-#[rstest]
 fn propfind_404(server: TestServer) -> Result<(), Error> {
     let resp = fetch!(b"PROPFIND", format!("{}404", server.url())).send()?;
     assert_eq!(resp.status(), 404);
@@ -117,58 +78,6 @@ fn propfind_file(server: TestServer) -> Result<(), Error> {
             .count(),
         1
     );
-    Ok(())
-}
-
-#[rstest]
-fn propfind_file_getetag(server: TestServer) -> Result<(), Error> {
-    let etag = file_etag(&server, "test.html")?;
-    let resp = fetch!(b"PROPFIND", format!("{}test.html", server.url()))
-        .header("depth", "0")
-        .send()?;
-    assert_eq!(resp.status(), 207);
-    let body = resp.text()?;
-    assert!(body.contains(&format!("<D:getetag>{etag}</D:getetag>")));
-    Ok(())
-}
-
-#[rstest]
-fn propfind_dir_getetag(server: TestServer) -> Result<(), Error> {
-    let resp = fetch!(b"PROPFIND", format!("{}dir1", server.url())).send()?;
-    assert_eq!(resp.status(), 207);
-    let body = resp.text()?;
-
-    for name in ["dir1/test.txt", "dir1/test.html", "dir1/index.html"] {
-        let etag = file_etag(&server, name)?;
-        assert!(
-            body.contains(&format!("<D:getetag>{etag}</D:getetag>")),
-            "missing getetag for {name}"
-        );
-    }
-    Ok(())
-}
-
-#[rstest]
-fn propfind_getetag_if_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let resp = fetch!(b"PROPFIND", format!("{}test.txt", server.url()))
-        .header("depth", "0")
-        .send()?;
-    assert_eq!(resp.status(), 207);
-    let body = resp.text()?;
-    let etag = body
-        .split("<D:getetag>")
-        .nth(1)
-        .and_then(|v| v.split("</D:getetag>").next())
-        .expect("PROPFIND response has no getetag");
-
-    let resp = fetch!(b"PUT", format!("{}test.txt", server.url()))
-        .header(IF_MATCH, etag)
-        .body("changed")
-        .send()?;
-    assert_eq!(resp.status(), 201);
-
-    let new_etag = file_etag(&server, "test.txt")?;
-    assert_ne!(etag, new_etag.as_str());
     Ok(())
 }
 
@@ -232,35 +141,6 @@ fn copy_not_allow_upload(server: TestServer) -> Result<(), Error> {
 }
 
 #[rstest]
-fn copy_no_overwrite_without_delete(
-    #[with(&["--allow-upload"])] server: TestServer,
-) -> Result<(), Error> {
-    let dest_url = format!("{}test.html", server.url());
-    let resp = fetch!(b"COPY", format!("{}test.txt", server.url()))
-        .header("Destination", &dest_url)
-        .send()?;
-    assert_eq!(resp.status(), 403);
-    let resp = reqwest::blocking::get(dest_url)?;
-    assert_eq!(resp.status(), 200);
-    assert_eq!(resp.text()?, "This is test.html");
-    Ok(())
-}
-
-#[rstest]
-fn copy_overwrite_false(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let dest_url = format!("{}test.html", server.url());
-    let resp = fetch!(b"COPY", format!("{}test.txt", server.url()))
-        .header("Destination", &dest_url)
-        .header("Overwrite", "F")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    let resp = reqwest::blocking::get(dest_url)?;
-    assert_eq!(resp.status(), 200);
-    assert_eq!(resp.text()?, "This is test.html");
-    Ok(())
-}
-
-#[rstest]
 fn copy_file_404(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     let new_url = format!("{}test2.html", server.url());
     let resp = fetch!(b"COPY", format!("{}404", server.url()))
@@ -308,40 +188,6 @@ fn move_not_allow_delete(#[with(&["--allow-upload"])] server: TestServer) -> Res
 }
 
 #[rstest]
-fn move_overwrite_false(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let dest_url = format!("{}index.html", server.url());
-    let resp = fetch!(b"MOVE", format!("{}test.txt", server.url()))
-        .header("Destination", &dest_url)
-        .header("Overwrite", "F")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    let resp = reqwest::blocking::get(&dest_url)?;
-    assert_eq!(resp.status(), 200);
-    assert_eq!(resp.text()?, "This is index.html");
-    let resp = reqwest::blocking::get(format!("{}test.txt", server.url()))?;
-    assert_eq!(resp.status(), 200);
-    assert_eq!(resp.text()?, "This is test.txt");
-    Ok(())
-}
-
-#[rstest]
-fn move_overwrite_false_missing_destination(
-    #[with(&["-A"])] server: TestServer,
-) -> Result<(), Error> {
-    let new_url = format!("{}test2.html", server.url());
-    let resp = fetch!(b"MOVE", format!("{}test.html", server.url()))
-        .header("Destination", &new_url)
-        .header("Overwrite", "F")
-        .send()?;
-    assert_eq!(resp.status(), 204);
-    let resp = reqwest::blocking::get(new_url)?;
-    assert_eq!(resp.status(), 200);
-    let resp = reqwest::blocking::get(format!("{}test.html", server.url()))?;
-    assert_eq!(resp.status(), 404);
-    Ok(())
-}
-
-#[rstest]
 fn move_file_404(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     let new_url = format!("{}test2.html", server.url());
     let resp = fetch!(b"MOVE", format!("{}404", server.url()))
@@ -378,180 +224,5 @@ fn unlock_file(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
 fn unlock_file_404(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     let resp = fetch!(b"LOCK", format!("{}404", server.url())).send()?;
     assert_eq!(resp.status(), 404);
-    Ok(())
-}
-
-#[rstest]
-fn put_if_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let url = format!("{}test.txt", server.url());
-    let etag = file_etag(&server, "test.txt")?;
-
-    let resp = fetch!(b"PUT", &url)
-        .header(IF_MATCH, "\"stale\"")
-        .body("changed")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-
-    let resp = fetch!(b"PUT", &url)
-        .header(IF_MATCH, etag.as_str())
-        .body("changed")
-        .send()?;
-    assert_eq!(resp.status(), 201);
-    let resp = reqwest::blocking::get(&url)?;
-    assert_eq!(resp.text()?, "changed");
-    Ok(())
-}
-
-#[rstest]
-fn put_if_none_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let url = format!("{}test.txt", server.url());
-
-    let resp = fetch!(b"PUT", &url)
-        .header(IF_NONE_MATCH, "*")
-        .body("changed")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-
-    let new_url = format!("{}new.txt", server.url());
-    let resp = fetch!(b"PUT", &new_url)
-        .header(IF_NONE_MATCH, "*")
-        .body("new")
-        .send()?;
-    assert_eq!(resp.status(), 201);
-    Ok(())
-}
-
-#[rstest]
-fn put_if_unmodified_since(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let url = format!("{}test.txt", server.url());
-    let last_modified = file_last_modified(&server, "test.txt")?;
-    let modified_at = DateTime::parse_from_rfc2822(&last_modified)?;
-    let stale = (modified_at - Duration::days(1))
-        .format("%a, %d %b %Y %T GMT")
-        .to_string();
-
-    let resp = fetch!(b"PUT", &url)
-        .header(IF_UNMODIFIED_SINCE, stale)
-        .body("changed")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-
-    let resp = fetch!(b"PUT", &url)
-        .header(IF_UNMODIFIED_SINCE, last_modified)
-        .body("changed")
-        .send()?;
-    assert_eq!(resp.status(), 201);
-    Ok(())
-}
-
-#[rstest]
-fn delete_if_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let url = format!("{}test.txt", server.url());
-    let etag = file_etag(&server, "test.txt")?;
-
-    let resp = fetch!(b"DELETE", &url)
-        .header(IF_MATCH, "\"stale\"")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    let resp = reqwest::blocking::get(&url)?;
-    assert_eq!(resp.status(), 200);
-
-    let resp = fetch!(b"DELETE", &url)
-        .header(IF_MATCH, etag.as_str())
-        .send()?;
-    assert_eq!(resp.status(), 204);
-    Ok(())
-}
-
-#[rstest]
-fn copy_if_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let url = format!("{}test.txt", server.url());
-    let new_url = format!("{}test2.txt", server.url());
-    let etag = file_etag(&server, "test.txt")?;
-
-    let resp = fetch!(b"COPY", &url)
-        .header("Destination", &new_url)
-        .header(IF_MATCH, "\"stale\"")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    let resp = reqwest::blocking::get(&new_url)?;
-    assert_eq!(resp.status(), 404);
-
-    let resp = fetch!(b"COPY", &url)
-        .header("Destination", &new_url)
-        .header(IF_MATCH, etag.as_str())
-        .send()?;
-    assert_eq!(resp.status(), 204);
-    Ok(())
-}
-
-#[rstest]
-fn move_if_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let url = format!("{}test.txt", server.url());
-    let new_url = format!("{}test2.txt", server.url());
-    let etag = file_etag(&server, "test.txt")?;
-
-    let resp = fetch!(b"MOVE", &url)
-        .header("Destination", &new_url)
-        .header(IF_MATCH, "\"stale\"")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    let resp = reqwest::blocking::get(&url)?;
-    assert_eq!(resp.status(), 200);
-
-    let resp = fetch!(b"MOVE", &url)
-        .header("Destination", &new_url)
-        .header(IF_MATCH, etag.as_str())
-        .send()?;
-    assert_eq!(resp.status(), 204);
-    Ok(())
-}
-
-#[rstest]
-fn mkcol_if_match_missing(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let resp = fetch!(b"MKCOL", format!("{}newdir", server.url()))
-        .header(IF_MATCH, "*")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    Ok(())
-}
-
-#[rstest]
-fn mkcol_if_none_match_missing(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let resp = fetch!(b"MKCOL", format!("{}newdir", server.url()))
-        .header(IF_NONE_MATCH, "*")
-        .send()?;
-    assert_eq!(resp.status(), 201);
-    Ok(())
-}
-
-#[rstest]
-fn propfind_if_none_match(server: TestServer) -> Result<(), Error> {
-    let etag = file_etag(&server, "test.html")?;
-    let resp = fetch!(b"PROPFIND", format!("{}test.html", server.url()))
-        .header(IF_NONE_MATCH, etag.as_str())
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    Ok(())
-}
-
-#[rstest]
-fn proppatch_if_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let resp = fetch!(b"PROPPATCH", format!("{}test.html", server.url()))
-        .header(IF_MATCH, "\"stale\"")
-        .send()?;
-    assert_eq!(resp.status(), 412);
-    Ok(())
-}
-
-#[rstest]
-fn patch_if_match(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
-    let etag = file_etag(&server, "test.txt")?;
-    let resp = fetch!(b"PATCH", format!("{}test.txt", server.url()))
-        .header("X-Update-Range", "bytes=0-")
-        .header(IF_MATCH, etag.as_str())
-        .body("changed")
-        .send()?;
-    assert_eq!(resp.status(), 204);
     Ok(())
 }

@@ -4,21 +4,11 @@ use port_check::free_local_port;
 use reqwest::Url;
 use rstest::fixture;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 #[allow(dead_code)]
 pub type Error = Box<dyn std::error::Error>;
-
-// `free_local_port` has to release the port before dufs can bind it, so two
-// tests can pick the same port in that window (see #726). Ports are therefore
-// registered here from the moment they are picked until the server using them
-// has exited, and picking a port skips the ones already registered. The list
-// only covers a single test binary (fixtures.rs is compiled into each one),
-// which is enough because `cargo test` runs test binaries one at a time.
-#[allow(dead_code)]
-static RESERVED_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 
 #[allow(dead_code)]
 pub const BIN_FILE: &str = "😀.bin";
@@ -120,44 +110,11 @@ pub fn tmpdir() -> TempDir {
     tmpdir
 }
 
-/// A port picked for a single test and kept out of circulation until dropped.
-#[allow(dead_code)]
-pub struct Port {
-    num: u16,
-}
-
-impl Port {
-    fn reserve() -> Port {
-        let mut reserved = RESERVED_PORTS.lock().unwrap_or_else(|e| e.into_inner());
-        for _ in 0..100 {
-            let num = free_local_port().expect("Couldn't find a free local port");
-            if !reserved.contains(&num) {
-                reserved.push(num);
-                return Port { num };
-            }
-        }
-        panic!("Couldn't find a free local port");
-    }
-}
-
-impl Drop for Port {
-    fn drop(&mut self) {
-        let mut reserved = RESERVED_PORTS.lock().unwrap_or_else(|e| e.into_inner());
-        reserved.retain(|num| *num != self.num);
-    }
-}
-
-impl std::fmt::Display for Port {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.num.fmt(f)
-    }
-}
-
-/// Pick a free port that no other test is using.
+/// Get a free port.
 #[fixture]
 #[allow(dead_code)]
-pub fn port() -> Port {
-    Port::reserve()
+pub fn port() -> u16 {
+    free_local_port().expect("Couldn't find a free local port")
 }
 
 /// Run dufs as a server; Start with a temporary directory, a free port and some
@@ -169,8 +126,8 @@ where
     I: IntoIterator + Clone,
     I::Item: AsRef<std::ffi::OsStr>,
 {
-    let tmpdir = tmpdir();
     let port = port();
+    let tmpdir = tmpdir();
     let child = Command::new(assert_cmd::cargo::cargo_bin!())
         .arg(tmpdir.path())
         .arg("-p")
@@ -183,18 +140,12 @@ where
         .into_iter()
         .any(|x| x.as_ref().to_str().unwrap().contains("tls"));
 
-    wait_for_port(&port);
+    wait_for_port(port);
     TestServer::new(port, tmpdir, child, is_tls)
 }
 
-/// Whether the host can actually use IPv6.
-#[allow(dead_code)]
-pub fn is_ipv6_available() -> bool {
-    std::net::TcpListener::bind("[::]:0").is_ok() && std::net::TcpListener::bind("[::1]:0").is_ok()
-}
-
-/// Wait a max of 2s for the server on `port` to become reachable.
-pub fn wait_for_port(port: &Port) {
+/// Wait a max of 2s for the port to become available.
+pub fn wait_for_port(port: u16) {
     let start_wait = Instant::now();
 
     while !port_check::is_port_reachable(format!("localhost:{port}")) {
@@ -208,7 +159,7 @@ pub fn wait_for_port(port: &Port) {
 
 #[allow(dead_code)]
 pub struct TestServer {
-    port: Port,
+    port: u16,
     tmpdir: TempDir,
     child: Child,
     is_tls: bool,
@@ -216,7 +167,7 @@ pub struct TestServer {
 
 #[allow(dead_code)]
 impl TestServer {
-    pub fn new(port: Port, tmpdir: TempDir, child: Child, is_tls: bool) -> Self {
+    pub fn new(port: u16, tmpdir: TempDir, child: Child, is_tls: bool) -> Self {
         Self {
             port,
             tmpdir,
@@ -235,7 +186,7 @@ impl TestServer {
     }
 
     pub fn port(&self) -> u16 {
-        self.port.num
+        self.port
     }
 }
 

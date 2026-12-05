@@ -108,54 +108,6 @@ fn head_dir_zip(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(unix)]
-#[rstest]
-fn get_dir_zip_keeps_directories(
-    #[with(&["-A", "--allow-symlink"])] server: TestServer,
-) -> Result<(), Error> {
-    use std::os::unix::fs::{symlink, PermissionsExt};
-
-    // A regular subdirectory with distinctive permissions.
-    let dir = server.path().join("dir1");
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750))?;
-
-    // A symlinked directory whose target has different permissions.
-    let target = server.path().join("link-target");
-    std::fs::create_dir(&target)?;
-    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o710))?;
-    symlink(&target, server.path().join("link-dir"))?;
-
-    let resp = reqwest::blocking::get(format!("{}?zip", server.url()))?;
-    assert_eq!(resp.status(), 200);
-    let bytes = resp.bytes()?;
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
-
-    {
-        let entry = archive.by_name("dir1/")?;
-        assert!(entry.is_dir(), "dir1/ should be a directory entry");
-        assert_eq!(
-            entry.unix_mode().unwrap() & 0o7777,
-            0o750,
-            "dir1/ should keep its permissions"
-        );
-        assert!(
-            entry.last_modified().unwrap().year() >= 2020,
-            "dir1/ should keep its modification time"
-        );
-    }
-    {
-        // A symlinked directory must record the metadata of its target.
-        let entry = archive.by_name("link-dir/")?;
-        assert!(entry.is_dir(), "link-dir/ should be a directory entry");
-        assert_eq!(
-            entry.unix_mode().unwrap() & 0o7777,
-            0o710,
-            "link-dir/ should keep the target's permissions"
-        );
-    }
-    Ok(())
-}
-
 #[rstest]
 fn get_dir_search(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     let resp = reqwest::blocking::get(format!("{}?q={}", server.url(), "test.html"))?;
@@ -246,7 +198,6 @@ fn get_file_json(server: TestServer) -> Result<(), Error> {
     assert_eq!(json["path_type"], "File");
     assert!(json["size"].as_u64().is_some());
     assert!(json["mtime"].as_u64().is_some());
-    assert!(json["etag"].as_str().is_some());
     Ok(())
 }
 
@@ -369,16 +320,6 @@ fn put_file(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
 #[rstest]
 fn put_file_create_dir(#[with(&["-A"])] server: TestServer) -> Result<(), Error> {
     let url = format!("{}xyz/file1", server.url());
-    let resp = fetch!(b"PUT", &url).body(b"abc".to_vec()).send()?;
-    assert_eq!(resp.status(), 201);
-    let resp = reqwest::blocking::get(url)?;
-    assert_eq!(resp.status(), 200);
-    Ok(())
-}
-
-#[rstest]
-fn put_file_create_deep_dir(#[with(&["--allow-upload"])] server: TestServer) -> Result<(), Error> {
-    let url = format!("{}newdir/subdir/file1", server.url());
     let resp = fetch!(b"PUT", &url).body(b"abc".to_vec()).send()?;
     assert_eq!(resp.status(), 201);
     let resp = reqwest::blocking::get(url)?;

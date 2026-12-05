@@ -4,6 +4,7 @@ use crate::scope::{is_valid_user_name, parse_size, DEFAULT_QUOTA};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use sha_crypt::{PasswordHasher, ShaCrypt};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
@@ -13,7 +14,7 @@ const MIN_PASSWORD_LEN: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Account {
-    /// Plain text (needed for Digest auth) or a `$6$` hash from `--auth`.
+    /// SHA-512 crypt hash (`$6$...`).
     pub password: String,
     #[serde(default)]
     pub admin: bool,
@@ -75,6 +76,14 @@ fn check_password(password: &str) -> Result<()> {
         bail!("Password must not start with `$6$`");
     }
     Ok(())
+}
+
+pub fn hash_password(password: &str) -> Result<String> {
+    let salt = Uuid::new_v4().simple().to_string();
+    ShaCrypt::SHA512
+        .hash_password_with_salt(password.as_bytes(), salt.as_bytes())
+        .map(|v| v.to_string())
+        .map_err(|_| anyhow!("Failed to hash password"))
 }
 
 fn parse_quota(value: &str) -> Result<u64> {
@@ -146,7 +155,7 @@ impl Accounts {
                     None => quota,
                 };
                 let account = Account {
-                    password,
+                    password: hash_password(&password)?,
                     admin,
                     readonly: readonly && !admin,
                     quota,
@@ -167,7 +176,7 @@ impl Accounts {
                 let account = self.get_mut(&name)?;
                 if let Some(password) = password.filter(|v| !v.is_empty()) {
                     check_password(&password)?;
-                    account.password = password;
+                    account.password = hash_password(&password)?;
                     account.share_key = new_share_key();
                 }
                 if let Some(admin) = admin {

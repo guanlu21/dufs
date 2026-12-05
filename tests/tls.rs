@@ -34,9 +34,7 @@ fn tls_works(#[case] server: TestServer) -> Result<(), Error> {
 /// Wrong path for cert throws error.
 #[rstest]
 fn wrong_path_cert() -> Result<(), Error> {
-    // Hold the port reservation until the child process has run: dufs binds
-    // before it loads the cert, so the port must not be handed to another test.
-    let port = port();
+    let port = port().to_string();
     assert_cmd::cargo::cargo_bin_cmd!()
         .args([
             "--tls-cert",
@@ -44,7 +42,7 @@ fn wrong_path_cert() -> Result<(), Error> {
             "--tls-key",
             "tests/data/key.pem",
             "--port",
-            &port.to_string(),
+            &port,
         ])
         .assert()
         .failure()
@@ -56,7 +54,7 @@ fn wrong_path_cert() -> Result<(), Error> {
 /// Wrong paths for key throws errors.
 #[rstest]
 fn wrong_path_key() -> Result<(), Error> {
-    let port = port();
+    let port = port().to_string();
     assert_cmd::cargo::cargo_bin_cmd!()
         .args([
             "--tls-cert",
@@ -64,7 +62,7 @@ fn wrong_path_key() -> Result<(), Error> {
             "--tls-key",
             "wrong",
             "--port",
-            &port.to_string(),
+            &port,
         ])
         .assert()
         .failure()

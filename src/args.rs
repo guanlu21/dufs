@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use async_deflate_zip::CompressionLevel;
+use async_zip::Compression;
 use clap::builder::{PossibleValue, PossibleValuesParser};
 use clap::{value_parser, Arg, ArgAction, ArgMatches, Command, ValueEnum};
 use clap_complete::{generate, Generator, Shell};
@@ -9,11 +9,9 @@ use std::env;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use crate::accounts::{new_share_key, Account, Accounts};
 use crate::auth::AccessControl;
 use crate::http_logger::HttpLogger;
-use crate::scope::{parse_size, DEFAULT_QUOTA};
-use crate::utils::{encode_uri, is_ipv6_available};
+use crate::utils::encode_uri;
 
 pub fn build_cli() -> Command {
     let app = Command::new(env!("CARGO_CRATE_NAME"))
@@ -233,53 +231,6 @@ pub fn build_cli() -> Command {
                 .help("Print shell completion script for <shell>"),
         );
 
-    let app = app
-        .arg(
-            Arg::new("user-scope")
-                .env("DUFS_USER_SCOPE")
-                .hide_env(true)
-                .long("user-scope")
-                .action(ArgAction::SetTrue)
-                .help("Give every user a private root directory <serve-path>/<user>"),
-        )
-        .arg(
-            Arg::new("user-db")
-                .env("DUFS_USER_DB")
-                .hide_env(true)
-                .long("user-db")
-                .value_name("file")
-                .value_parser(value_parser!(PathBuf))
-                .help("File storing the accounts of --user-scope mode"),
-        )
-        .arg(
-            Arg::new("admin")
-                .env("DUFS_ADMIN")
-                .hide_env(true)
-                .long("admin")
-                .value_name("user")
-                .action(ArgAction::Append)
-                .value_delimiter(',')
-                .help("Users without restrictions in --user-scope mode"),
-        )
-        .arg(
-            Arg::new("quota")
-                .env("DUFS_QUOTA")
-                .hide_env(true)
-                .long("quota")
-                .value_name("size")
-                .help("Default storage quota per user [default: 10m]"),
-        )
-        .arg(
-            Arg::new("user-quota")
-                .env("DUFS_USER_QUOTA")
-                .hide_env(true)
-                .long("user-quota")
-                .value_name("user=size")
-                .action(ArgAction::Append)
-                .value_delimiter(',')
-                .help("Storage quota of one user, e.g. alice=50m"),
-        );
-
     #[cfg(feature = "tls")]
     let app = app
         .arg(
@@ -352,18 +303,6 @@ pub struct Args {
     pub compress: Compress,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
-    pub user_scope: bool,
-    #[serde(deserialize_with = "deserialize_string_or_vec")]
-    pub admin: Vec<String>,
-    pub quota: Option<String>,
-    #[serde(deserialize_with = "deserialize_string_or_vec")]
-    pub user_quota: Vec<String>,
-    /// JSON file holding the accounts of scope mode.
-    pub user_db: Option<PathBuf>,
-    #[serde(skip)]
-    pub accounts: Accounts,
-    #[serde(skip)]
-    pub default_quota: u64,
 }
 
 impl Args {
@@ -377,7 +316,7 @@ impl Args {
         if let Some(config_path) = matches.get_one::<PathBuf>("config") {
             let contents = std::fs::read_to_string(config_path)
                 .with_context(|| format!("Failed to read config at {}", config_path.display()))?;
-            args = serde_saphyr::from_str(&contents)
+            args = serde_yaml::from_str(&contents)
                 .with_context(|| format!("Failed to load config at {}", config_path.display()))?;
         }
 
@@ -514,128 +453,7 @@ impl Args {
             args.tls_key = None;
         }
 
-        if !args.user_scope {
-            args.user_scope = matches.get_flag("user-scope");
-        }
-        if let Some(user_db) = matches.get_one::<PathBuf>("user-db") {
-            args.user_db = Some(user_db.clone());
-        }
-        if let Some(admin) = matches.get_many::<String>("admin") {
-            args.admin = admin.cloned().collect();
-        }
-        if let Some(quota) = matches.get_one::<String>("quota") {
-            args.quota = Some(quota.clone());
-        }
-        if let Some(user_quota) = matches.get_many::<String>("user-quota") {
-            args.user_quota = user_quota.cloned().collect();
-        }
-        args.setup_user_scope()?;
-
         Ok(args)
-    }
-
-    /// Validate the options of `--user-scope` and load the accounts. The user
-    /// db is created from `--auth`, `--admin` and `--user-quota` on first run,
-    /// afterwards it is the only source of accounts.
-    fn setup_user_scope(&mut self) -> Result<()> {
-        if !self.user_scope {
-            if !self.admin.is_empty()
-                || self.quota.is_some()
-                || !self.user_quota.is_empty()
-                || self.user_db.is_some()
-            {
-                bail!(
-                    "`--user-db`, `--admin`, `--quota` and `--user-quota` require `--user-scope`"
-                );
-            }
-            return Ok(());
-        }
-        if self.path_is_file {
-            bail!("`--user-scope` requires serving a directory");
-        }
-        if self.auth.has_anonymous() {
-            bail!("`--user-scope` does not allow anonymous access rules");
-        }
-        // Links could lead out of a user's directory.
-        self.allow_symlink = false;
-        self.default_quota = match &self.quota {
-            Some(v) => parse_size(v).with_context(|| format!("Invalid quota `{v}`"))?,
-            None => DEFAULT_QUOTA,
-        };
-
-        let db = self
-            .user_db
-            .clone()
-            .context("`--user-scope` requires `--user-db <file>`")?;
-        let file_name = db.file_name().context("Invalid `--user-db`")?.to_owned();
-        let parent = match db.parent() {
-            Some(v) if !v.as_os_str().is_empty() => v,
-            _ => Path::new("."),
-        };
-        let db = Self::sanitize_path(parent)?.join(file_name);
-        // The file holds passwords and must not be served.
-        if db.starts_with(&self.serve_path) {
-            bail!("`--user-db` must be outside the served directory");
-        }
-
-        let accounts = if db.exists() {
-            Accounts::load(&db)?
-        } else {
-            let accounts = self.seed_accounts()?;
-            accounts.save(&db)?;
-            accounts
-        };
-        self.auth = AccessControl::from_accounts(&accounts);
-        self.accounts = accounts;
-        self.user_db = Some(db);
-        Ok(())
-    }
-
-    fn seed_accounts(&self) -> Result<Accounts> {
-        // Allow `admin: a,b` in the config file, like `hidden`.
-        let split = |list: &[String]| -> Vec<String> {
-            list.iter()
-                .flat_map(|v| v.split(','))
-                .map(|v| v.trim().to_string())
-                .collect()
-        };
-        let admins = split(&self.admin);
-        let mut accounts = Accounts::default();
-        for name in self.auth.user_names() {
-            if self.auth.has_path_rules(name) {
-                bail!("`--user-scope` only accepts `{name}:<pass>@/` or `@/:rw` rules");
-            }
-            let (password, readonly) = self.auth.credentials(name).context("Unknown user")?;
-            let admin = admins.iter().any(|v| v == name);
-            accounts.users.insert(
-                name.to_string(),
-                Account {
-                    password: password.to_string(),
-                    admin,
-                    readonly: readonly && !admin,
-                    quota: self.default_quota,
-                    share_key: new_share_key(),
-                },
-            );
-        }
-        if let Some(name) = admins.iter().find(|v| !accounts.users.contains_key(*v)) {
-            bail!("Unknown admin `{name}`");
-        }
-        for item in split(&self.user_quota) {
-            let (name, size) = item
-                .split_once('=')
-                .and_then(|(name, size)| Some((name, parse_size(size)?)))
-                .with_context(|| format!("Invalid user quota `{item}`"))?;
-            accounts
-                .users
-                .get_mut(name)
-                .with_context(|| format!("User quota for unknown user `{name}`"))?
-                .quota = size;
-        }
-        accounts
-            .validate()
-            .context("The first run needs `--auth` accounts and `--admin`")?;
-        Ok(accounts)
     }
 
     fn sanitize_path<P: AsRef<Path>>(path: P) -> Result<PathBuf> {
@@ -720,12 +538,12 @@ impl ValueEnum for Compress {
 }
 
 impl Compress {
-    pub fn to_compression(self) -> CompressionLevel {
+    pub fn to_compression(self) -> Compression {
         match self {
-            Compress::None => CompressionLevel::none(),
-            Compress::Low => CompressionLevel::fast(),
-            Compress::Medium => CompressionLevel::default(),
-            Compress::High => CompressionLevel::best(),
+            Compress::None => Compression::Stored,
+            Compress::Low => Compression::Deflate,
+            Compress::Medium => Compression::Bz,
+            Compress::High => Compression::Xz,
         }
     }
 }
@@ -815,12 +633,7 @@ fn default_serve_path() -> PathBuf {
 }
 
 fn default_addrs() -> Vec<BindAddr> {
-    let addrs = if is_ipv6_available() {
-        ["0.0.0.0", "::"].as_slice()
-    } else {
-        ["0.0.0.0"].as_slice()
-    };
-    BindAddr::parse_addrs(addrs).unwrap()
+    BindAddr::parse_addrs(&["0.0.0.0", "::"]).unwrap()
 }
 
 fn default_port() -> u16 {

@@ -1,17 +1,18 @@
 [package]
 name = "dufs"
-version = "0.47.0"
+version = "1.1.0"
 edition = "2021"
 authors = ["sigoden <sigoden@gmail.com>"]
 description = "Dufs is a distinctive utility file server"
 license = "MIT OR Apache-2.0"
+homepage = "https://github.com/sigoden/dufs"
 repository = "https://github.com/sigoden/dufs"
 categories = ["command-line-utilities", "web-programming::http-server"]
 keywords = ["static", "file", "server", "webdav", "cli"]
 
 [dependencies]
-clap = { version = "4.6", features = ["wrap_help", "env"] }
-clap_complete = "4.6"
+clap = { version = "4.5", features = ["wrap_help", "env"] }
+clap_complete = "4.5"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "signal", "net", "sync"]}
 tokio-util = { version = "0.7",  features = ["io-util", "compat"] }
@@ -20,38 +21,38 @@ percent-encoding = "2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
-async-deflate-zip = "0.5"
+async_zip = { version = "0.0.18", default-features = false, features = ["deflate", "bzip2", "xz", "chrono", "tokio"] }
 headers = "0.4"
 mime_guess = "2.0"
 if-addrs = "0.15"
-tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-rustls = { version = "0.26", optional = true }
 md5 = "0.8"
-lazy_static = "1.5"
-uuid = { version = "1.28", features = ["v4", "fast-rng"] }
+lazy_static = "1.4"
+uuid = { version = "1.7", features = ["v4", "fast-rng"] }
 urlencoding = "2.1"
 xml-rs = "1.0.0"
 log = { version = "0.4", features = ["std"] }
 socket2 = "0.6"
 async-stream = "0.3"
-walkdir = "2.5"
+walkdir = "2.3"
 form_urlencoded = "1.2"
-alphanumeric-sort = "1.5"
+alphanumeric-sort = "1.4"
 content_inspector = "0.2"
 anyhow = "1.0"
 chardetng = "1.0"
 glob = "0.3"
-indexmap = "2.14"
-serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
+indexmap = "2.2"
+serde_yaml = "0.9"
 sha-crypt = "0.6"
-base64 = "0.23"
+base64 = "0.22"
 smart-default = "0.7"
-rustls-pki-types = "1.15"
+rustls-pki-types = "1.2"
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 http-body-util = "0.1"
-bytes = "1.12"
+bytes = "1.5"
 pin-project-lite = "0.2"
-sha2 = "0.11.1"
-ed25519-dalek = "3.0.0"
+sha2 = "0.11.0"
+ed25519-dalek = "2.2.0"
 hex = "0.4.3"
 
 [features]
@@ -63,15 +64,14 @@ assert_cmd = "2"
 reqwest = { version = "0.13", features = ["blocking", "multipart", "rustls"], default-features = false }
 assert_fs = "1"
 port_check = "0.3"
-rstest = "0.27.0"
+rstest = "0.26.1"
 regex = "1"
 url = "2"
 predicates = "3"
 digest_auth = "0.3.1"
-zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
