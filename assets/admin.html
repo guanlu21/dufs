@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>账号管理</title>
+<style>
+  body { font-family: sans-serif; max-width: 900px; margin: 24px auto; padding: 0 12px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid #ddd; padding: 6px; text-align: left; }
+  input { padding: 4px; margin: 2px; }
+  input.quota { width: 80px; }
+  button { margin: 2px; cursor: pointer; }
+  .wrap { overflow-x: auto; }
+</style>
+</head>
+<body>
+<h2>账号管理</h2>
+<p><a id="home">返回文件列表</a></p>
+<form id="create">
+  <input name="name" placeholder="用户名" required>
+  <input name="password" type="password" placeholder="密码（至少 6 位）" required autocomplete="new-password">
+  <input name="quota" class="quota" placeholder="配额 10m">
+  <label><input name="admin" type="checkbox">管理员</label>
+  <label><input name="readonly" type="checkbox">只读</label>
+  <button>新建</button>
+</form>
+<div class="wrap">
+  <table>
+    <thead><tr><th>用户</th><th>已用 / 配额</th><th>角色</th><th>操作</th></tr></thead>
+    <tbody id="users"></tbody>
+  </table>
+</div>
+<script>
+const base = location.pathname.replace(/\/+$/, "");
+const api = base + "/users";
+document.getElementById("home").href = base.replace(/__dufs__\/admin$/, "");
+const toMB = v => (v / 1048576).toFixed(2) + "m";
+
+async function check(res) {
+  if (!res.ok) throw new Error(await res.text() || res.status);
+  return res;
+}
+
+async function send(change) {
+  try {
+    await check(await fetch(api, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Dufs-Admin": "1" },
+      body: JSON.stringify(change),
+    }));
+    await load();
+    return true;
+  } catch (err) {
+    alert(err.message);
+    return false;
+  }
+}
+
+function button(text, onClick) {
+  const el = document.createElement("button");
+  el.type = "button";
+  el.textContent = text;
+  el.addEventListener("click", onClick);
+  return el;
+}
+
+async function load() {
+  const users = await (await check(await fetch(api))).json();
+  const body = document.getElementById("users");
+  body.replaceChildren();
+  for (const user of users) {
+    const name = user.name;
+    const row = body.insertRow();
+    row.insertCell().textContent = name;
+    row.insertCell().textContent = user.admin ? "不限" : `${toMB(user.used)} / ${toMB(user.quota)}`;
+    row.insertCell().textContent = user.admin ? "管理员" : user.readonly ? "只读用户" : "用户";
+    const actions = row.insertCell();
+    if (!user.admin) {
+      actions.append(
+        button("改配额", () => {
+          const quota = prompt(`${name} 的配额（如 10m、1g）`, toMB(user.quota).replace(/\.00m$/, "m"));
+          if (!quota) return;
+          if (!/^\d+\s*[kmg]?b?$/i.test(quota)) return alert("请输入整数加单位，如 20m");
+          send({ action: "update", name, quota });
+        }),
+        button(user.readonly ? "允许写入" : "设为只读",
+          () => send({ action: "update", name, readonly: !user.readonly })),
+      );
+    }
+    actions.append(
+      button("改密码", () => {
+        const password = prompt(`${name} 的新密码（至少 6 位，已有直链会失效）`);
+        if (password) send({ action: "update", name, password });
+      }),
+      button(user.admin ? "取消管理员" : "设为管理员",
+        () => confirm(`确认修改 ${name} 的角色？`) && send({ action: "update", name, admin: !user.admin })),
+      button("撤销直链",
+        () => confirm(`撤销 ${name} 的全部直链？`) && send({ action: "revoke", name })),
+      button("删除",
+        () => confirm(`删除账号 ${name}？文件会改名保留在服务器上。`) && send({ action: "delete", name })),
+    );
+  }
+}
+
+document.getElementById("create").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.target;
+  const ok = await send({
+    action: "create",
+    name: form.elements.name.value.trim(),
+    password: form.elements.password.value,
+    quota: form.elements.quota.value.trim() || null,
+    admin: form.elements.admin.checked,
+    readonly: form.elements.readonly.checked,
+  });
+  if (ok) form.reset();
+});
+
+load().catch(err => alert(err.message));
+</script>
+</body>
+</html>
