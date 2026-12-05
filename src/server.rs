@@ -72,6 +72,7 @@ const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const ADMIN_PATH: &str = "__dufs__/admin";
 const ADMIN_USERS_PATH: &str = "__dufs__/admin/users";
 const ADMIN_BODY_LIMIT: usize = 65536;
+pub const MAX_SUBPATHS_COUNT: u64 = 1000;
 const SESSION_COOKIE_NAME: &str = "dufs_session";
 /// 账号库（保存在数据目录根，任何请求都访问不到）
 const USERS_FILE: &str = ".dufs-users.json";
@@ -389,7 +390,7 @@ impl Server {
         let authorization = headers.get(AUTHORIZATION);
 
         let query = req.uri().query().unwrap_or_default();
-        let mut query_params: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
+        let query_params: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
 
