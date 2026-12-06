@@ -1929,7 +1929,7 @@ function showQuota() {
   const $subtitle = document.querySelector(".status-subtitle");
   if (!$subtitle || DATA.quota_limit === undefined) return;
   const toMB = v => (v / 1048576).toFixed(2) + " MB";
-  $subtitle.textContent = `已用 ${toMB(DATA.quota_used)} / ${toMB(DATA.quota_limit)}，支持 txt、json、sua`;
+  $subtitle.textContent = `已用 ${toMB(DATA.quota_used)} / ${toMB(DATA.quota_limit)}，支持 txt、json、lua`;
 }
 
 /** 相对于自己根目录的路径 */

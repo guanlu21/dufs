@@ -5,7 +5,7 @@
 use std::path::Path;
 
 pub const DEFAULT_QUOTA: u64 = 10 * 1024 * 1024;
-pub const ALLOWED_EXTENSIONS: [&str; 3] = ["txt", "json", "sua"];
+pub const ALLOWED_EXTENSIONS: [&str; 3] = ["txt", "json", "lua"];
 
 /// Parse a size such as `10m`, `512KB`, `1g` or a plain number of bytes.
 pub fn parse_size(value: &str) -> Option<u64> {
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn file_types() {
-        for good in ["a.txt", "a.JSON", "d/a.sua"] {
+        for good in ["a.txt", "a.JSON", "d/a.lua"] {
             assert!(is_allowed_file(Path::new(good)), "{good}");
         }
         for bad in ["a", "a.exe", "a.txt.exe", ".txt", "a.", "a.html"] {
